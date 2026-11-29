@@ -96,6 +96,9 @@ const fileEntry: Read<FileEntry> = (value) => {
     is_image: boolean(item.is_image),
     width: nullable(count)(item.width),
     height: nullable(count)(item.height),
+    // 老归档没有这两个字段，缺省按 null 处理
+    full_text: item.full_text == null ? null : string(item.full_text),
+    digest: item.digest == null ? null : string(item.digest),
   }
 }
 

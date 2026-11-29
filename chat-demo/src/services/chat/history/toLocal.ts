@@ -41,6 +41,9 @@ const toFile = (file: FileEntry): FileAttachment => ({
   isImage: file.is_image,
   // 图片身份来自归档；原件随后从 ZIP 读取后补充具体 MIME。
   mimeType: '',
+  // 导出时带上的正文与速览，导入后追问仍能读到文档
+  ...(file.full_text ? { fullText: file.full_text } : {}),
+  ...(file.digest ? { digest: file.digest } : {}),
 })
 
 const toUser = (message: ChatMessage): UserMessage => ({

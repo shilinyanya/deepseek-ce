@@ -1156,8 +1156,10 @@ const splitDocumentText = (text: string, size: number): string[] => {
 const pickDocumentsToInline = async (
   request: Request,
   textDocuments: Map<string, string>
-): Promise<Set<string>> => {
+): Promise<{ skip: Set<string>; texts: Map<string, string> }> => {
   const skip = new Set<string>()
+  /** 这次新抽出来的正文：要写回会话，后续追问和导出都用得上 */
+  const texts = new Map<string, string>()
   const settings = useSettings.getState()
   const relay = settings.relayEnabled
   const canUpload = Boolean(settings.apiKey)
@@ -1173,10 +1175,17 @@ const pickDocumentsToInline = async (
       }
       continue
     }
-    const blob = await db.loadFile(file.id)
-    const text = blob
-      ? await extractDocumentText(new File([blob], file.name, { type: file.mimeType || '' }))
-      : null
+    // 之前存过正文就直接复用，不必再抽一次
+    let text = file.fullText ?? null
+    if (!text) {
+      const blob = await db.loadFile(file.id)
+      text = blob
+        ? await extractDocumentText(new File([blob], file.name, { type: file.mimeType || '' }))
+        : null
+      if (text) {
+        texts.set(file.id, text)
+      }
+    }
     if (!text) {
       continue
     }
@@ -1186,7 +1195,7 @@ const pickDocumentsToInline = async (
       showToast({ key: 'documentAutoInlined', params: { chars: String(text.length) } })
     }
   }
-  return skip
+  return { skip, texts }
 }
 
 /**
@@ -1201,14 +1210,15 @@ const chunkLongDocuments = async (
   model: ChatModel,
   apiKey: string,
   signal: AbortSignal
-): Promise<void> => {
+): Promise<Map<string, string>> => {
+  const digestsById = new Map<string, string>()
   for (const [id, text] of [...textDocuments]) {
     if (text.length <= DOC_CHUNK_CHARS) {
       continue
     }
     const chunks = splitDocumentText(text, DOC_CHUNK_CHARS)
     showToast({ key: 'documentChunking', params: { count: String(chunks.length) } })
-    const digests: string[] = []
+    const parts: string[] = []
     for (let index = 0; index < chunks.length; index += 1) {
       signal.throwIfAborted()
       let answer = ''
@@ -1238,13 +1248,16 @@ const chunkLongDocuments = async (
         }
       }
       if (answer.trim()) {
-        digests.push(`第 ${index + 1} 段：${answer.trim()}`)
+        parts.push(`第 ${index + 1} 段：${answer.trim()}`)
       }
     }
-    if (digests.length > 0) {
-      textDocuments.set(id, digests.join('\n\n'))
+    if (parts.length > 0) {
+      const digest = parts.join('\n\n')
+      textDocuments.set(id, digest)
+      digestsById.set(id, digest)
     }
   }
+  return digestsById
 }
 
 const prepareFiles = async (
@@ -1720,16 +1733,69 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       try {
         // 预检**必须在上传之前**：中转站拿不到官方 file_id，没有官方 Key 时上传会直接失败，
         // 根本轮不到内联。这里先把该内联的文档挑出来并写进 textDocuments，再让 prepareFiles 跳过它们。
-        const inlineDocs = await pickDocumentsToInline(request, textDocuments)
+        const picked = await pickDocumentsToInline(request, textDocuments)
+        if (picked.texts.size > 0) {
+          // 正文存进会话（不在界面显示）：后续追问、导出再导入都还能让模型读全文
+          updateSession(sessionId, (session) => ({
+            ...session,
+            messages: session.messages.map((message) =>
+              message.role === 'user'
+                ? {
+                    ...message,
+                    files: message.files.map((file) => {
+                      const text = picked.texts.get(file.id)
+                      return text ? { ...file, fullText: text } : file
+                    }),
+                  }
+                : message
+            ),
+          }))
+          persist(sessionId)
+        }
+        // 历史里的文档：优先用**存下来的全文**（追问也读原文），拿不到才退回速览。
+        // 必须放在分段之前——否则超长正文会原样内联，又撞上 32768 的输入上限。
+        for (const message of request.history) {
+          if (message.role !== 'user') {
+            continue
+          }
+          for (const file of message.files) {
+            if (textDocuments.has(file.id)) {
+              continue
+            }
+            if (file.fullText) {
+              textDocuments.set(file.id, file.fullText)
+            } else if (file.digest) {
+              textDocuments.set(file.id, file.digest)
+            }
+          }
+        }
         // 超过单次请求预算的长文档：先分段读一遍，把速览塞回去，避免整篇发不出去
-        await chunkLongDocuments(
+        const digests = await chunkLongDocuments(
           textDocuments,
           request.question.content,
           initial.model ?? useSettings.getState().model,
           useSettings.getState().apiKey ?? '',
           controller.signal
         )
-        const prepared = await prepareFiles(sessionId, request, controller.signal, inlineDocs)
+        if (digests.size > 0) {
+          // 速览写回会话：下一轮追问时模型还能看到这份文档，也不用重新分段
+          updateSession(sessionId, (session) => ({
+            ...session,
+            messages: session.messages.map((message) =>
+              message.role === 'user'
+                ? {
+                    ...message,
+                    files: message.files.map((file) => {
+                      const digest = digests.get(file.id)
+                      return digest ? { ...file, digest } : file
+                    }),
+                  }
+                : message
+            ),
+          }))
+          persist(sessionId)
+        }
+        const prepared = await prepareFiles(sessionId, request, controller.signal, picked.skip)
         preparing = false
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix

@@ -167,6 +167,10 @@ export type FileEntry = {
   is_image: boolean
   width: number | null
   height: number | null
+  /** 超长文档抽取的正文；只喂模型，不显示在聊天里 */
+  full_text?: string | null
+  /** 超长文档的分段速览 */
+  digest?: string | null
 }
 
 /** 非图片文件只有元数据，本体不在产物里 */

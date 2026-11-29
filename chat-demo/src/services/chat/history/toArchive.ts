@@ -36,6 +36,8 @@ const userFragments = (message: UserMessage, exportImage: ExportImage): Fragment
       is_image: isImage,
       width: null,
       height: null,
+      full_text: file.fullText ?? null,
+      digest: file.digest ?? null,
     }
   })
   return [
