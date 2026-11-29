@@ -91,6 +91,8 @@ const SAFETY_CHECK: { level: 'high' } | null = { level: 'high' }
 const REPLAY_MAX_CHARS = 150_000
 /** 服务端判定 file_id 失效后，重新补传并重发的最多次数（不含首次请求） */
 const FILE_RETRY_LIMIT = 2
+/** 文档正文超过这么多字符，就认为一定会超过服务端 32768 的解析预算，直接走正文直发（中文约 1 字符 ≈ 0.6~1 token） */
+const LARGE_DOC_CHARS = 40000
 /**
  * 服务端拒绝图片时的 400：格式不支持，或宽高超过 8192 像素。
  * 命中就尝试把会话里的问题图片转码/缩小后再重发。
@@ -1584,6 +1586,27 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       try {
         const prepared = await prepareFiles(sessionId, request, controller.signal)
         preparing = false
+        // 预检：服务端解析文档的预算是 32768 tokens，超过必被拒。
+        // 与其先发一次注定失败的请求再问用户，不如本地把正文抽出来直接当消息文字发——
+        // agent 类客户端就是这么做的：文件在本地读成文本，不占服务端的解析预算。
+        for (const file of prepared.question.files) {
+          if (file.isImage || textDocuments.has(file.id)) {
+            continue
+          }
+          const blob = await db.loadFile(file.id)
+          const text = blob
+            ? await extractDocumentText(
+                new File([blob], file.name, { type: file.mimeType || '' })
+              )
+            : null
+          if (text && text.length > LARGE_DOC_CHARS) {
+            textDocuments.set(file.id, text)
+            showToast({
+              key: 'documentAutoInlined',
+              params: { chars: String(text.length) },
+            })
+          }
+        }
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
           ? prepared.prefix.latestReminder

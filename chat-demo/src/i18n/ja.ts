@@ -39,6 +39,8 @@ export const ja = {
   searchNextOnce: '次の検索で使う',
   contextCompressing: 'コンテキストを圧縮中…',
   contextCompressDone: '圧縮しました。次の送信後にコンテキストサイズを表示します',
+  documentAutoInlined:
+    'この文書は約 {chars} 文字で、サーバーの 1 回あたりの解析上限を超えるため、本文として送信しました',
   contextCompressFailed: '圧縮に失敗しました',
   contextUsagePending: '次回のリクエスト後に更新',
   siderSelectModeTitle: '会話を選択',

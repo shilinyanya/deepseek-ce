@@ -39,6 +39,8 @@ export const en = {
   searchNextOnce: 'Search once',
   contextCompressing: 'Compressing context…',
   contextCompressDone: 'Compressed — context size returns after your next message',
+  documentAutoInlined:
+    'This document is about {chars} characters, over the server per-request parsing limit, so it was sent as plain message text',
   contextCompressFailed: 'Compression failed',
   contextUsagePending: 'Updates after next request',
   siderSelectModeTitle: 'Select chats',

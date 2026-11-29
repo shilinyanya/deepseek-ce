@@ -35,6 +35,7 @@ export const zh = {
   searchNextOnce: '下一次搜索',
   contextCompressing: '正在压缩上下文…',
   contextCompressDone: '已压缩，下次发送消息后显示上下文大小',
+  documentAutoInlined: '这份文档约 {chars} 字，超过服务端单次解析上限，已自动改为正文直发',
   contextCompressFailed: '压缩失败',
   contextUsagePending: '下次请求后更新',
   siderSelectModeTitle: '选择对话',
