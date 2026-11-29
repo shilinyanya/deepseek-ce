@@ -1120,7 +1120,139 @@ const refreshRequest = (sessionId: string, request: Request): Request => {
  * - 历史轮次（仅进入上下文的）中没有 serverId 的附件，多为导入的图片：从最新的消息往前逐张补传，
  *   失败静默跳过，该附件不进入本次请求，下次发送时再试。
  */
-const prepareFiles = async (sessionId: string, request: Request, signal: AbortSignal) => {
+/**
+ * 单段正文的字符上限：官方单次请求输入上限 32768 token，实测中文约 0.686 token/字符
+ * （271KB 正文 = 114121 字符 → 78221 token），折算约 4.7 万字符。留足余量取 2.6 万。
+ */
+const DOC_CHUNK_CHARS = 26000
+
+/** 按段落切分长正文；单段本身超长时硬切，保证每段都不超预算 */
+const splitDocumentText = (text: string, size: number): string[] => {
+  const chunks: string[] = []
+  let current = ''
+  for (const paragraph of text.split(/\n+/)) {
+    if (current && current.length + paragraph.length + 1 > size) {
+      chunks.push(current)
+      current = ''
+    }
+    current += (current ? '\n' : '') + paragraph
+    while (current.length > size) {
+      chunks.push(current.slice(0, size))
+      current = current.slice(size)
+    }
+  }
+  if (current) {
+    chunks.push(current)
+  }
+  return chunks
+}
+
+/**
+ * 决定哪些附件不走上传、直接内联：
+ * - **中转站**：拿不到官方 file_id，文档只能当正文发（图片则直接跳过，协议传不了）；
+ * - **官方通道**：正文超过服务端 32768 解析预算的，内联比发 document 块更稳（实测会被整单拒掉）。
+ * agent 类客户端就是这个思路：文件在本地读成文本，不占服务端的解析预算。
+ */
+const pickDocumentsToInline = async (
+  request: Request,
+  textDocuments: Map<string, string>
+): Promise<Set<string>> => {
+  const skip = new Set<string>()
+  const settings = useSettings.getState()
+  const relay = settings.relayEnabled
+  const canUpload = Boolean(settings.apiKey)
+  for (const file of request.question.files) {
+    if (textDocuments.has(file.id)) {
+      skip.add(file.id)
+      continue
+    }
+    if (file.isImage) {
+      // 中转站模式又没官方 Key 时，图片连上传都做不到，先跳过，免得整条消息发不出去
+      if (relay && !canUpload) {
+        skip.add(file.id)
+      }
+      continue
+    }
+    const blob = await db.loadFile(file.id)
+    const text = blob
+      ? await extractDocumentText(new File([blob], file.name, { type: file.mimeType || '' }))
+      : null
+    if (!text) {
+      continue
+    }
+    if (relay || text.length > LARGE_DOC_CHARS) {
+      textDocuments.set(file.id, text)
+      skip.add(file.id)
+      showToast({ key: 'documentAutoInlined', params: { chars: String(text.length) } })
+    }
+  }
+  return skip
+}
+
+/**
+ * 长文档分段阅读：正文超过单次请求预算时，切成若干段逐段让模型概括，
+ * 再把各段概括拼成一份速览替换掉原来的正文。
+ *
+ * 中间的请求**不进入会话**——聊天里只留最终那一条回答，不会刷屏。
+ */
+const chunkLongDocuments = async (
+  textDocuments: Map<string, string>,
+  question: string,
+  model: ChatModel,
+  apiKey: string,
+  signal: AbortSignal
+): Promise<void> => {
+  for (const [id, text] of [...textDocuments]) {
+    if (text.length <= DOC_CHUNK_CHARS) {
+      continue
+    }
+    const chunks = splitDocumentText(text, DOC_CHUNK_CHARS)
+    showToast({ key: 'documentChunking', params: { count: String(chunks.length) } })
+    const digests: string[] = []
+    for (let index = 0; index < chunks.length; index += 1) {
+      signal.throwIfAborted()
+      let answer = ''
+      const events = streamMessage(
+        apiKey,
+        {
+          model,
+          system:
+            '你在分段阅读一份很长的文档。只输出这一段里与用户问题相关的关键信息：' +
+            '要点式、最多 800 字，不要寒暄，不要复述原文。',
+          messages: [
+            {
+              role: 'user',
+              content: `用户问题：${question}\n\n【文档第 ${index + 1}/${chunks.length} 段】\n${chunks[index]}`,
+            },
+          ],
+          thinking: { type: 'disabled' },
+          ...(SAFETY_CHECK ? { safety_check: SAFETY_CHECK } : {}),
+          // 分段阅读不联网、不带工具，避免再吃一份预算
+          tools: [],
+        },
+        signal
+      )
+      for await (const event of events) {
+        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+          answer += event.delta.text
+        }
+      }
+      if (answer.trim()) {
+        digests.push(`第 ${index + 1} 段：${answer.trim()}`)
+      }
+    }
+    if (digests.length > 0) {
+      textDocuments.set(id, digests.join('\n\n'))
+    }
+  }
+}
+
+const prepareFiles = async (
+  sessionId: string,
+  request: Request,
+  signal: AbortSignal,
+  skipUpload?: Set<string>
+) => {
   const epoch = historyEpoch
   // 服务端判定 file_id 失效时会清掉会话里的 serverId，先用最新消息替换请求快照，
   // 否则快照里仍是旧 id，补传会直接复用它。
@@ -1132,7 +1264,9 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
     signal.addEventListener('abort', () => reject(signal.reason), { once: true })
   })
   const uploads = Promise.allSettled(
-    request.question.files.map(async (file) => {
+    request.question.files
+        .filter((file) => !skipUpload?.has(file.id))
+        .map(async (file) => {
       const serverId = await ensureServerId(apiKey, file)
       if (serverId) {
         serverIds.set(file.id, serverId)
@@ -1584,29 +1718,19 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       let preparing = true
       let receivedContent = false
       try {
-        const prepared = await prepareFiles(sessionId, request, controller.signal)
+        // 预检**必须在上传之前**：中转站拿不到官方 file_id，没有官方 Key 时上传会直接失败，
+        // 根本轮不到内联。这里先把该内联的文档挑出来并写进 textDocuments，再让 prepareFiles 跳过它们。
+        const inlineDocs = await pickDocumentsToInline(request, textDocuments)
+        // 超过单次请求预算的长文档：先分段读一遍，把速览塞回去，避免整篇发不出去
+        await chunkLongDocuments(
+          textDocuments,
+          request.question.content,
+          initial.model ?? useSettings.getState().model,
+          useSettings.getState().apiKey ?? '',
+          controller.signal
+        )
+        const prepared = await prepareFiles(sessionId, request, controller.signal, inlineDocs)
         preparing = false
-        // 预检：服务端解析文档的预算是 32768 tokens，超过必被拒。
-        // 与其先发一次注定失败的请求再问用户，不如本地把正文抽出来直接当消息文字发——
-        // agent 类客户端就是这么做的：文件在本地读成文本，不占服务端的解析预算。
-        for (const file of prepared.question.files) {
-          if (file.isImage || textDocuments.has(file.id)) {
-            continue
-          }
-          const blob = await db.loadFile(file.id)
-          const text = blob
-            ? await extractDocumentText(
-                new File([blob], file.name, { type: file.mimeType || '' })
-              )
-            : null
-          if (text && text.length > LARGE_DOC_CHARS) {
-            textDocuments.set(file.id, text)
-            showToast({
-              key: 'documentAutoInlined',
-              params: { chars: String(text.length) },
-            })
-          }
-        }
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
           ? prepared.prefix.latestReminder

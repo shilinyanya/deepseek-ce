@@ -38,6 +38,7 @@ export const zhTw = {
   contextCompressing: '正在壓縮上下文…',
   contextCompressDone: '已壓縮，下次傳送訊息後顯示上下文大小',
   documentAutoInlined: '這份文件約 {chars} 字，超過伺服器單次解析上限，已自動改為正文直送',
+  documentChunking: '文件較長，正在分 {count} 段閱讀，讀完後一次性給出結果',
   contextCompressFailed: '壓縮失敗',
   contextUsagePending: '下次請求後更新',
   siderSelectModeTitle: '選擇對話',
