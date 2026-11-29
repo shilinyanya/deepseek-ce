@@ -1,0 +1,98 @@
+/* 用量面板：桌面居中卡片，移动端底部抽屉 */
+.sheet {
+  width: 420px;
+  max-width: calc(100vw - 32px);
+}
+
+.sheetMain {
+  color: var(--dsw-alias-label-primary);
+}
+
+.headline {
+  padding: 4px 2px 14px;
+}
+
+.amount {
+  font-size: 26px;
+  line-height: 34px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.note {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.card {
+  padding: 4px 14px;
+  border-radius: 16px;
+  background-color: var(--dsw-alias-bg-layer-3);
+}
+
+.line + .line {
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.line {
+  padding: 12px 0;
+}
+
+.lineLabel {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.pairs {
+  margin-top: 6px;
+}
+
+.pair {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.key {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.value {
+  font-variant-numeric: tabular-nums;
+}
+
+.context {
+  margin-top: 14px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+
+.empty {
+  padding: 20px 4px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+
+@media not all and (min-width: 1024px) {
+  .sheet {
+    align-self: flex-end;
+    width: 100%;
+    max-width: none;
+    border-radius: 24px 24px 0 0;
+  }
+
+  .sheetMain {
+    padding-bottom: 28px;
+  }
+}
