@@ -9,6 +9,10 @@
   background-color: rgba(0, 0, 0, var(--overlay-opacity));
   backdrop-filter: blur(2px);
 
+  /* 抵消根元素上的 zoom：否则字号调小/调大时，整个弹窗会跟着缩，遮罩盖不满视口，
+     后面的界面就从边上露出来了。弹窗自身保持 1 倍尺寸，几何始终贴合屏幕。 */
+  zoom: var(--ds-zoom-inv, 1);
+
   [data-ds-dark-theme] & {
     --overlay-opacity: 0.6;
   }

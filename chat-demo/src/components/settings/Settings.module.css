@@ -3,7 +3,7 @@
   animation: settings-slide-in 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
   width: 760px;
   height: 500px;
-  max-height: calc((100vh - 32px) / var(--ds-zoom, 1));
+  max-height: calc(100vh - 32px);
   padding: 19px 24px 22px;
 }
 
@@ -368,6 +368,7 @@
 @media not all and (min-width: 1024px) {
   .dialog {
     align-self: flex-end;
+    /* 遮罩已经用 zoom 抵消了根元素的缩放（见 Modal.module.css），这里用百分比就是屏幕尺寸 */
     width: 100%;
     max-width: none;
     height: calc(100% - 64px);
@@ -504,9 +505,9 @@
 
 .deleteConfirm {
   /* dvh 放进 @supports：老内核跳过整块，避免 var() 替换出非法值后属性变 unset */
-  max-height: calc((100vh - 32px) / var(--ds-zoom, 1));
+  max-height: calc(100vh - 32px);
   @supports (height: 100dvh) {
-    max-height: calc((100dvh - 32px) / var(--ds-zoom, 1));
+    max-height: calc(100dvh - 32px);
   }
   overflow-y: auto;
 }

@@ -24,6 +24,9 @@ const applyPreferences = () => {
   // 视口单位（vh / innerHeight）是物理像素，不会被 zoom 影响；
   // 布局里靠它们算高度的地方要除以这个倍数，否则会溢出屏幕。
   root.style.setProperty('--ds-zoom', String(scale))
+  // 根元素的 zoom 也会缩放 portal 到 body 的弹窗，导致字号调小时设置面板比视口窄、
+  // 后面的聊天界面从两侧露出来。弹窗遮罩用这个倒数抵消掉祖先缩放（见 Modal.module.css）。
+  root.style.setProperty('--ds-zoom-inv', String(1 / scale))
   root.lang = HTML_LANG[locale]
 }
 
