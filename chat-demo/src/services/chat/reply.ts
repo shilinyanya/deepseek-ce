@@ -396,7 +396,9 @@ export const toRequestMessages = (
   /** 这些附件的正文以文本 document 块内联发送，跳过解析通道 */
   textDocuments?: Map<string, string>,
   /** 模型是否支持 latest_reminder 伪角色消息；v4-pro 不支持，改为并进提问文字 */
-  supportsReminder = true
+  supportsReminder = true,
+  /** 被用户剔除出上下文的消息 id：仍显示，但不发给模型 */
+  hiddenIds?: Set<string>
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
@@ -418,7 +420,13 @@ export const toRequestMessages = (
       continue
     }
     appendReminder(reply.latestReminder)
-    messages.push(toUserParam(user, textDocuments), toAssistantParam(reply))
+    // 逐条判断：只剔除被点掉的那一句，后面的对话照常继续
+    if (!hiddenIds?.has(user.id)) {
+      messages.push(toUserParam(user, textDocuments))
+    }
+    if (!hiddenIds?.has(reply.id)) {
+      messages.push(toAssistantParam(reply))
+    }
   }
   appendReminder(latestReminder)
   messages.push(toUserParam(question, textDocuments))

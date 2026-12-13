@@ -22,7 +22,7 @@ export const FileCard = ({
 }: {
   name: string
   size: number
-  status?: 'uploading' | 'done' | 'error'
+  status?: 'uploading' | 'done' | 'error' | 'deferred'
   error?: string
   onRetry?: () => void
   onRemove?: () => void

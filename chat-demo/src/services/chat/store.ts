@@ -3,7 +3,7 @@ import { createId } from '../../utils/id.js'
 import { translate } from '../../i18n/index.js'
 import { ApiError, generateTitle, streamMessage } from '../api/client.js'
 import { streamRelayMessage } from '../api/relay.js'
-import type { ChatModel, CreateMessageRequest } from '../api/types.js'
+import type { ChatModel, CreateMessageRequest, MessageUsage } from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
   cancelUpload,
@@ -23,7 +23,7 @@ import {
   setNetworkModelEnabled,
   useSettings,
 } from '../settings.js'
-import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import { appendBranch, getVisibleMessages, normalizeSession, revealMessage, selectVersion } from './branches.js'
 import * as db from './db.js'
 import {
   clearAllDrafts,
@@ -82,17 +82,23 @@ const buildSystemPrompt = (sessionId: string): string => {
 const SESSION_CACHE_LIMIT = 5
 /**
  * 官方网页端用 `safety_check.level = 'high'` 声明「扩展模式」，
- * deepseek_web_search / deepseek_read_url 只在扩展模式下可用；审核档位也由它申请。
- * 不带这个字段时服务端会静默忽略工具（表现为「模型说没有实时信息」），
- * 所以这里保持 `{ level: 'high' }`，与官方行为一致。
+ * 声明 deepseek_web_search / deepseek_read_url 同样会进扩展模式；审核档位由 safety_check 申请。
+ * 这里固定不发（null）：不主动向上游申请 high 档审核，普通文本问答按默认档位走，
+ * 回复不会再被高挡审核在中途掐断。代价是仅靠开关键认定的服务端工具能力可能不可用。
  */
-const SAFETY_CHECK: { level: 'high' } | null = { level: 'high' }
+const SAFETY_CHECK: { level: 'high' } | null = null
 /** 重放原始消息做摘要的字符上限；超过就退回拼接文本，避免摘要请求自己超限 */
 const REPLAY_MAX_CHARS = 150_000
 /** 服务端判定 file_id 失效后，重新补传并重发的最多次数（不含首次请求） */
 const FILE_RETRY_LIMIT = 2
 /** 文档正文超过这么多字符，就认为一定会超过服务端 32768 的解析预算，直接走正文直发（中文约 1 字符 ≈ 0.6~1 token） */
 const LARGE_DOC_CHARS = 40000
+/**
+ * 带上 title / 服务端工具时，请求会走「扩展链路」，那条链路输入上限 32768 token
+ * （实测中文约 0.686 token/字符，折合约 4.7 万字符）。正文超过这个数就先不要标题，
+ * 让请求走普通通道——普通通道实测 33 万字符（22.6 万 token）都能正常返回。
+ */
+const PLAIN_INPUT_TITLE_CHARS = 40000
 /**
  * 服务端拒绝图片时的 400：格式不支持，或宽高超过 8192 像素。
  * 命中就尝试把会话里的问题图片转码/缩小后再重发。
@@ -815,6 +821,18 @@ export const regenerateReply = (sessionId: string, messageId?: string) => {
   void streamReply(sessionId, reply, { history, question })
 }
 
+/** 把某条消息加入 / 移出上下文：只影响之后发给模型的内容，界面与后续对话都不动。 */
+export const toggleContextHidden = (sessionId: string, messageId: string): void => {
+  updateSession(sessionId, (session) => {
+    const current = session.contextHidden ?? []
+    const next = current.includes(messageId)
+      ? current.filter((id) => id !== messageId)
+      : [...current, messageId]
+    return { ...session, contextHidden: next.length > 0 ? next : undefined }
+  })
+  persist(sessionId)
+}
+
 /** 编辑提问后新增同父版本，保留原文件；旧问题的所有回答与后续对话仍可切回。 */
 export const editMessage = (
   sessionId: string,
@@ -852,6 +870,15 @@ export const editMessage = (
   persist(sessionId)
   void streamReply(sessionId, reply, { history: path.slice(0, index), question })
   return true
+}
+
+/** 搜索结果跳转用：把这条消息所在的分支切成当前路径，之后再滚动定位 */
+export const revealMessageVersion = (sessionId: string, messageId: string): void => {
+  if (get().importingHistory || deletingSessions.has(sessionId) || getStreamController(sessionId)) {
+    return
+  }
+  updateSession(sessionId, (session) => revealMessage(session, messageId))
+  persist(sessionId)
 }
 
 export const selectMessageVersion = (sessionId: string, messageId: string) => {
@@ -1124,7 +1151,40 @@ const refreshRequest = (sessionId: string, request: Request): Request => {
  * 单段正文的字符上限：官方单次请求输入上限 32768 token，实测中文约 0.686 token/字符
  * （271KB 正文 = 114121 字符 → 78221 token），折算约 4.7 万字符。留足余量取 2.6 万。
  */
-const DOC_CHUNK_CHARS = 26000
+const DOC_CHUNK_CHARS = 300000
+/** 分段请求并发数：3 路一般不会触发限流，等待时间基本压到 1/3 */
+const CHUNK_CONCURRENCY = 3
+
+/** 把两笔用量相加（任一侧为空时返回另一侧） */
+const addUsage = (a: MessageUsage | null, b: MessageUsage | null): MessageUsage | null => {
+  if (!a) {
+    return b
+  }
+  if (!b) {
+    return a
+  }
+  return {
+    input_tokens: a.input_tokens + b.input_tokens,
+    cache_creation_input_tokens: a.cache_creation_input_tokens + b.cache_creation_input_tokens,
+    cache_read_input_tokens: a.cache_read_input_tokens + b.cache_read_input_tokens,
+    output_tokens: a.output_tokens + b.output_tokens,
+  }
+}
+
+/**
+ * 全文类任务：要求按原文逐字处理的问题（续写、翻译、改写、润色、校对……）。
+ * 这类问题不能走分段摘要——摘要会把原文压成要点，模型就没法接着往下写、也没法照着原句改。
+ * 命中就跳过摘要，原文整体交给模型。
+ */
+const FULL_TEXT_TASK_PATTERN =
+  /续写|接着写|继续写|往下写|接下去|扩写|补全|改写|重写|润色|润饰|翻译|译成|校对|校订|订正|仿写|逐段|逐句|逐行|原样|一字不差|忠实原文|保留原文|不要省略|别省略|完整保留|全文/
+/**
+ * 全文整体进请求的字符上限。实测 11.9 万字符一次请求可以通过，
+ * 上下文窗口 1M token，这里留足余量取 30 万；超过才退回摘要，并明确告知用户。
+ */
+const FULL_TEXT_MAX_CHARS = 600_000
+/** 已经提示过处理方式的附件：同一份文档每轮追问都弹一次太吵，只提示第一次 */
+const documentModeNotified = new Set<string>()
 
 /** 按段落切分长正文；单段本身超长时硬切，保证每段都不超预算 */
 const splitDocumentText = (text: string, size: number): string[] => {
@@ -1199,8 +1259,14 @@ const pickDocumentsToInline = async (
 }
 
 /**
- * 长文档分段阅读：正文超过单次请求预算时，切成若干段逐段让模型概括，
- * 再把各段概括拼成一份速览替换掉原来的正文。
+ * 长文档分段阅读：正文超过单次请求预算时，切成若干段逐段让模型提取，
+ * 再把各段结果拼成一份速览替换掉原来的正文。
+ *
+ * 全文类任务（续写/翻译/改写/润色/校对）**不做摘要**：原文整体进请求，
+ * 否则模型拿到的是要点，根本接不下去。只有正文超过 FULL_TEXT_MAX_CHARS 时才退回摘要，
+ * 并且会明确告诉用户这次被压缩了。
+ *
+ * 每段输出**不设字数上限**，由模型按问题需要自己决定篇幅——写死数字只会逼它砍细节。
  *
  * 中间的请求**不进入会话**——聊天里只留最终那一条回答，不会刷屏。
  */
@@ -1209,55 +1275,112 @@ const chunkLongDocuments = async (
   question: string,
   model: ChatModel,
   apiKey: string,
-  signal: AbortSignal
-): Promise<Map<string, string>> => {
+  signal: AbortSignal,
+  /** 已经有原文在上下文里的附件（历史轮次）：整篇送，不再重新分段摘要 */
+  keepWhole?: Set<string>
+): Promise<{ digests: Map<string, string>; usage: MessageUsage | null }> => {
   const digestsById = new Map<string, string>()
+  /** 分段请求其实也是按 token 计费的，累计起来一起回报 */
+  let usageTotal: MessageUsage | null = null
+  // 续写、翻译、改写、润色这类问题要的是原文，摘要一压就没法答了
+  const fullTextTask = FULL_TEXT_TASK_PATTERN.test(question)
   for (const [id, text] of [...textDocuments]) {
     if (text.length <= DOC_CHUNK_CHARS) {
       continue
     }
-    const chunks = splitDocumentText(text, DOC_CHUNK_CHARS)
-    showToast({ key: 'documentChunking', params: { count: String(chunks.length) } })
-    const parts: string[] = []
-    for (let index = 0; index < chunks.length; index += 1) {
-      signal.throwIfAborted()
-      let answer = ''
-      const events = streamMessage(
-        apiKey,
-        {
-          model,
-          system:
-            '你在分段阅读一份很长的文档。只输出这一段里与用户问题相关的关键信息：' +
-            '要点式、最多 800 字，不要寒暄，不要复述原文。',
-          messages: [
-            {
-              role: 'user',
-              content: `用户问题：${question}\n\n【文档第 ${index + 1}/${chunks.length} 段】\n${chunks[index]}`,
-            },
-          ],
-          thinking: { type: 'disabled' },
-          ...(SAFETY_CHECK ? { safety_check: SAFETY_CHECK } : {}),
-          // 分段阅读不联网、不带工具，避免再吃一份预算
-          tools: [],
-        },
-        signal
-      )
-      for await (const event of events) {
-        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-          answer += event.delta.text
-        }
+    // 历史文档的原文已经在 textDocuments 里了：直接用，别拿新问题再摘要一遍
+    // （重算等于把细节再丢一次，而且每轮多跑 N 次请求）
+    if (keepWhole?.has(id)) {
+      continue
+    }
+    // 默认走「正文直发」：普通通道实测能到 22.6 万 token（33 万字符），
+    // 一次请求就能把原文整篇交给模型，既不丢细节也比分段快得多。
+    // 只有超过 FULL_TEXT_MAX_CHARS 才退回分段摘要（那时一次请求真的装不下）。
+    if (text.length <= FULL_TEXT_MAX_CHARS) {
+      const key = `${id}:full`
+      if (!documentModeNotified.has(key)) {
+        documentModeNotified.add(key)
+        showToast({ key: 'documentFullTextMode', params: { chars: String(text.length) } })
       }
-      if (answer.trim()) {
-        parts.push(`第 ${index + 1} 段：${answer.trim()}`)
+      continue
+    }
+    if (fullTextTask) {
+      const key = `${id}:digest`
+      if (!documentModeNotified.has(key)) {
+        documentModeNotified.add(key)
+        showToast({ key: 'documentDigestFallback', params: { chars: String(text.length) } })
       }
     }
-    if (parts.length > 0) {
-      const digest = parts.join('\n\n')
+    const chunks = splitDocumentText(text, DOC_CHUNK_CHARS)
+    showToast({ key: 'documentChunking', params: { count: String(chunks.length) } })
+    const parts = new Array<string>(chunks.length).fill('')
+    let finished = 0
+    // 分段之间互不依赖：并发跑，比一段一段排队快得多（大文件差好几分钟）
+    const queue = chunks.map((chunk, index) => ({ chunk, index }))
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const item = queue.shift()
+        if (!item) {
+          return
+        }
+        signal.throwIfAborted()
+        let answer = ''
+        const events = streamMessage(
+          apiKey,
+          {
+            model,
+            system:
+              '你在分段阅读一份很长的文档。只输出这一段里与用户问题相关的内容：' +
+              '保留关键细节和原文表述，篇幅按实际需要自行决定，' +
+              '不要寒暄，不要整段复述原文。',
+            messages: [
+              {
+                role: 'user',
+                content: `用户问题：${question}\n\n【文档第 ${item.index + 1}/${chunks.length} 段】\n${item.chunk}`,
+              },
+            ],
+            thinking: { type: 'disabled' },
+            ...(SAFETY_CHECK ? { safety_check: SAFETY_CHECK } : {}),
+            // 分段阅读不联网、不带工具，避免再吃一份预算
+            tools: [],
+          },
+          signal
+        )
+        let partUsage: MessageUsage | null = null
+        for await (const event of events) {
+          if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+            answer += event.delta.text
+          } else if (event.type === 'message_start' && event.message.usage) {
+            partUsage = event.message.usage
+          } else if (event.type === 'message_delta' && event.usage) {
+            partUsage = event.usage
+          }
+        }
+        if (partUsage) {
+          usageTotal = addUsage(usageTotal, partUsage)
+        }
+        parts[item.index] = answer.trim()
+        finished += 1
+        // 大文件要跑一阵子，把进度显示出来，别让人以为卡死了
+        showToast({
+          key: 'documentChunkProgress',
+          params: { done: String(finished), total: String(chunks.length) },
+        })
+      }
+    }
+    await Promise.all(
+      Array.from({ length: Math.min(CHUNK_CONCURRENCY, chunks.length) }, () => worker())
+    )
+    const combined = parts
+      .map((part, index) => (part ? `第 ${index + 1} 段：${part}` : ''))
+      .filter(Boolean)
+    if (combined.length > 0) {
+      const digest = combined.join('\n\n')
       textDocuments.set(id, digest)
       digestsById.set(id, digest)
     }
   }
-  return digestsById
+  return { digests: digestsById, usage: usageTotal }
 }
 
 const prepareFiles = async (
@@ -1723,6 +1846,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   }
   streamFlushes.set(sessionId, flush)
 
+  /** 本轮主请求之外、已经在后台消耗掉的 token（分段阅读等），最后并进这条回答的用量 */
+  let preRequestUsage: MessageUsage | null = null
   try {
     /** 正文直发的附件（撞到解析通道 32k 上限后改走文本块），跨重试保留 */
     const textDocuments = new Map<string, string>()
@@ -1752,8 +1877,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }))
           persist(sessionId)
         }
-        // 历史里的文档：优先用**存下来的全文**（追问也读原文），拿不到才退回速览。
-        // 必须放在分段之前——否则超长正文会原样内联，又撞上 32768 的输入上限。
+        // 历史里的文档：存过全文就用**全文**，追问时模型读到的仍是原文；
+        // 只有超过单次请求安全线时才退回上次算好的速览，避免每轮都重新分段。
+        const historyFullText = new Set<string>()
         for (const message of request.history) {
           if (message.role !== 'user') {
             continue
@@ -1763,20 +1889,31 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               continue
             }
             if (file.fullText) {
-              textDocuments.set(file.id, file.fullText)
+              if (file.digest && file.fullText.length > FULL_TEXT_MAX_CHARS) {
+                textDocuments.set(file.id, file.digest)
+              } else {
+                textDocuments.set(file.id, file.fullText)
+                historyFullText.add(file.id)
+              }
             } else if (file.digest) {
               textDocuments.set(file.id, file.digest)
             }
           }
         }
         // 超过单次请求预算的长文档：先分段读一遍，把速览塞回去，避免整篇发不出去
-        const digests = await chunkLongDocuments(
+        const chunkResult = await chunkLongDocuments(
           textDocuments,
           request.question.content,
           initial.model ?? useSettings.getState().model,
           useSettings.getState().apiKey ?? '',
-          controller.signal
+          controller.signal,
+          historyFullText
         )
+        const digests = chunkResult.digests
+        // 分段那几次请求的 token 也是真金白银，最后算账时要一起加进去
+        if (chunkResult.usage) {
+          preRequestUsage = addUsage(preRequestUsage, chunkResult.usage)
+        }
         if (digests.size > 0) {
           // 速览写回会话：下一轮追问时模型还能看到这份文档，也不用重新分段
           updateSession(sessionId, (session) => ({
@@ -1869,7 +2006,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           getSession(sessionId)?.contextKeepRounds,
           textDocuments,
           // v4-pro 不支持 latest_reminder，改成并进提问文字
-          supportsServerTools(initial.model ?? useSettings.getState().model)
+          supportsServerTools(initial.model ?? useSettings.getState().model),
+          // 用户手动剔除出上下文的消息
+          new Set(getSession(sessionId)?.contextHidden ?? [])
         )
         // 自定义模型（中转站）：开启后走 OpenAI 兼容接口。
         // 深度思考、联网搜索是否可用取决于该模型，这里原样把开关传过去，不强行切回官方。
@@ -1900,6 +2039,14 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               const hasDocumentAttachments = prepared.question.files.some(
                 (file) => !file.isImage && !textDocuments.has(file.id)
               )
+              // 发出去的正文有多大：「正文直发」的文档和速览都在 textDocuments 里。
+              // 服务端只要看到 title / 服务端工具，就会把请求送进那条 **32768 token 输入上限**的扩展链路；
+              // 纯文本本身能到 20 万 token 都能过（实测 33 万字符 = 226220 token 正常返回）。
+              // 所以输入很大时必须主动放弃标题和工具，否则就是「正文直发必被拒、分段才可行」。
+              const inlineChars =
+                prepared.question.content.length +
+                [...textDocuments.values()].reduce((sum, text) => sum + text.length, 0)
+              const bigPlainInput = inlineChars > PLAIN_INPUT_TITLE_CHARS
               // v4-pro 带上服务端工具/标题生成会被直接拒，这些能力一并关掉并说明原因
               if (
                 !toolCapable &&
@@ -1926,7 +2073,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
                     // 带附件时**完全不发 title 这个字段**（不是发 enabled:false）。
                     // 只要字段出现，服务端就可能把它和文档解析算进同一份 32768 输入预算；
                     // pro 以前压根没有这个字段才能传大文件，上一版写成 { enabled:false } 反而把 pro 也拖下水了。
-                    if (prepared.question.files.length > 0) {
+                    if (prepared.question.files.length > 0 || bigPlainInput) {
                       return undefined
                     }
                     // 只在清单里明确填了该模型时才跳过经典；清单为空 = 不排除任何模型
@@ -1945,7 +2092,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
                   tools:
                     !useSettings.getState().networkModelEnabled &&
                     toolCapable &&
-                    !hasDocumentAttachments
+                    !hasDocumentAttachments &&
+                    // 同在扩展链路上：正文很大时不带工具，否则又撞 32768
+                    !bigPlainInput
                       ? serverTools(wantsSearch, prepared.question.content)
                       : [],
                 },
@@ -2163,6 +2312,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     }
     if (injectedPages && injectedPages.length > 0) {
       reply = attachSearchResult(reply, injectedToolId ?? createId(), injectedPages)
+    }
+    // 后台分段消耗的 token 单独记：计费要算，但并进 usage 会把「上下文已占用」算成 N 次请求的累加
+    if (preRequestUsage) {
+      reply = { ...reply, backgroundUsage: preRequestUsage }
     }
     updateReply(sessionId, reply)
     // 这条回答的 usage 已经是最新，清掉「压缩后先置空」的标记

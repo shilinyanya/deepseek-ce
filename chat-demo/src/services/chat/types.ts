@@ -102,6 +102,11 @@ export type AssistantMessage = MessageBranch & {
   stopDetails?: StopDetails
   /** 最近一次请求的用量，续写后更新 */
   usage?: MessageUsage
+  /**
+   * 主请求之外、为这一轮在后台额外消耗的用量（例如长文档分段阅读）。
+   * 单独存放：计费要算进去，但**不能**并进 usage——那是上下文大小的口径。
+   */
+  backgroundUsage?: MessageUsage
   error?: {
     /** upload：发送前补传附件失败，请求没有发出 */
     kind: ApiErrorKind | 'upload'
@@ -133,6 +138,11 @@ export type Session = {
   contextKeepRounds?: number
   /** 已经弹过「上下文用完了」的时间；同一条会话只提示一次。缺省表示还没提示过。 */
   contextPromptedAt?: number
+  /**
+   * 被用户从上下文里剔除的消息 id。这些消息仍留在会话里（可恢复），
+   * 但构造请求时不会发给模型——不影响后面的对话继续。
+   */
+  contextHidden?: string[]
   /** 压缩成功后先隐藏上下文大小；下一次回答结束后清掉，恢复显示真实 usage */
   contextUsageCleared?: boolean
   /** 这条会话用哪个系统提示词预设；缺省表示跟设置里的默认预设走 */

@@ -5,6 +5,25 @@ import { getDraft, setDraftText } from './drafts.js'
 /** 正在编辑的消息：消息 id、原附件、进入编辑前输入框里的文字（取消时还原） */
 type EditTarget = { messageId: string; previousText: string; files: FileAttachment[] }
 
+/**
+ * 编辑已发消息的方式：
+ * - `input`：把正文搬到底部输入框改（默认，附件也能在里面逐个移除）
+ * - `inline`：就地展开一个输入框改（老版本的做法，改短文本更直接）
+ */
+export type EditMode = 'input' | 'inline'
+
+const EDIT_MODE_KEY = 'chat-demo:edit-mode'
+
+export const useEditMode = create<{ mode: EditMode; setMode: (mode: EditMode) => void }>(
+  (set) => ({
+    mode: localStorage.getItem(EDIT_MODE_KEY) === 'inline' ? 'inline' : 'input',
+    setMode: (mode) => {
+      localStorage.setItem(EDIT_MODE_KEY, mode)
+      set({ mode })
+    },
+  })
+)
+
 export const useMessageEdits = create<{ targets: Map<string, EditTarget> }>(() => ({
   targets: new Map(),
 }))

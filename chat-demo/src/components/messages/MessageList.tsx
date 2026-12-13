@@ -6,12 +6,14 @@ import {
   getVisibleMessages,
   type MessageVersions,
 } from '../../services/chat/branches.js'
-import { selectMessageVersion } from '../../services/chat/store.js'
+import { revealMessageVersion, selectMessageVersion, toggleContextHidden } from '../../services/chat/store.js'
+import { useSettings } from '../../services/settings.js'
 import { clearJump, useJumpTarget } from '../../services/chat/searchState.js'
 import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
-import { ScrollToBottomContext } from './scrollContext.js'
+import { ScrollToBottomContext, useScrollCommands } from './scrollContext.js'
+import { IconChevronDownOutline14 } from '../base/icons.js'
 import { UserMessage } from './UserMessage.js'
 import type { Message } from '../../services/chat/types.js'
 
@@ -33,6 +35,8 @@ import styles from './MessageList.module.css'
 
 /** 距底部小于该值时视为在底部，流式内容增长时跟随 */
 const STICKY_THRESHOLD = 40
+/** 离开底部超过这个距离才浮出「回到底部」按钮，太灵敏会一直挡着字 */
+const JUMP_BUTTON_THRESHOLD = 480
 /**
  * 首屏只渲染当前分支最近这么多条消息。整条会话一次渲染的耗时随消息数线性增长
  *（实测 800 条约 0.6 秒，其中 Markdown 解析约占四成），更早的消息由顶部按钮按需追加。
@@ -55,6 +59,9 @@ export const MessageList = ({
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const contextPrune = useSettings((state) => state.contextPrune)
+  /** 被剔除出上下文的消息 id（只在开启那项设置后才有意义） */
+  const hiddenIds = new Set(session.contextHidden ?? [])
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const highlightRef = useRef<HTMLDivElement>(null)
@@ -66,6 +73,8 @@ export const MessageList = ({
   const growRef = useRef<number | null>(null)
   const messages = getVisibleMessages(session)
   const [windowSize, setWindowSize] = useState(INITIAL_WINDOW)
+  /** 每次切换回答版本 +1：切换会改变整条分支的高度，需要重新找回滚动位置 */
+  const [versionEpoch, setVersionEpoch] = useState(0)
   // 切换会话时回到首屏窗口：在渲染期同步更新，避免多用一帧渲染整条会话。
   const windowSessionRef = useRef(session.id)
   if (windowSessionRef.current !== session.id) {
@@ -93,6 +102,39 @@ export const MessageList = ({
     }
   }, [])
 
+  /** 离开底部较远时浮出一个「回到底部」按钮，免得一直往上滑到手酸 */
+  const [scrolledUp, setScrolledUp] = useState(false)
+
+  /** 双击顶栏标题：回到会话最开始 */
+  const scrollToTop = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) {
+      return
+    }
+    el.scrollTop = 0
+    scrollTopRef.current = 0
+    // 主动跳上去就不要再自动跟随底部了，否则流式输出会把人拽回来
+    stickyRef.current = false
+  }, [])
+
+  /** 点「回到底部」：恢复跟随并滚到最末 */
+  const jumpToBottom = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) {
+      return
+    }
+    stickyRef.current = true
+    el.scrollTop = el.scrollHeight
+    scrollTopRef.current = el.scrollTop
+    setScrolledUp(false)
+  }, [])
+
+  // 顶栏在列表外面，用不了 Context；把「回到最开始」注册给全局命令，双击顶栏时调用
+  useEffect(() => {
+    useScrollCommands.setState({ toTop: scrollToTop })
+    return () => useScrollCommands.setState({ toTop: () => {} })
+  }, [scrollToTop])
+
   // 追加更早的消息后内容变高，按增量回填滚动位置，视觉上停在原来的位置。
   useLayoutEffect(() => {
     const distanceFromBottom = growRef.current
@@ -109,6 +151,25 @@ export const MessageList = ({
     const scroll = scrollRef.current
     growRef.current = scroll ? scroll.scrollHeight - scroll.scrollTop : null
     setWindowSize((size) => size + EARLIER_STEP)
+  }, [])
+
+  /** 滑到顶部自动追加更早的消息（和官方网页版一致，不再需要点按钮） */
+  const hiddenCountRef = useRef(hiddenCount)
+  hiddenCountRef.current = hiddenCount
+  const showEarlierRef = useRef(showEarlier)
+  showEarlierRef.current = showEarlier
+  /** 一次滚动里可能连续触发，加个短锁避免一次加载好几批 */
+  const autoLoadLock = useRef(false)
+  const loadEarlierIfNearTop = useCallback((scroll: HTMLElement) => {
+    const threshold = scroll.clientHeight * 0.5
+    if (scroll.scrollTop > threshold || hiddenCountRef.current <= 0 || autoLoadLock.current) {
+      return
+    }
+    autoLoadLock.current = true
+    showEarlierRef.current()
+    window.setTimeout(() => {
+      autoLoadLock.current = false
+    }, 150)
   }, [])
 
   // 内容、键盘和输入框高度变化时，继续遵循当前跟随状态。
@@ -140,7 +201,7 @@ export const MessageList = ({
     }
     stickyRef.current = true
     scrollToBottom()
-  }, [session.id, scrollToBottom])
+  }, [session.id, scrollToBottom, versionEpoch])
 
   // 内容增长时只在跟随底部的情况下贴底：跳转或上滑之后不能把位置拉回去。
   useLayoutEffect(() => {
@@ -159,6 +220,9 @@ export const MessageList = ({
       restoreScrollRef.current = { messageId, top: anchorTop }
       stickyRef.current = false
       closeSearchPanel()
+      // 切换版本会换掉这一分支后面的内容，高度变化必须重新找回位置；
+      // 记一次 epoch 让恢复滚动位置的 effect 再跑一遍（光靠 session.id 不会触发）。
+      setVersionEpoch((value) => value + 1)
       selectMessageVersion(session.id, messageId)
     },
     [session.id, streaming]
@@ -184,13 +248,35 @@ export const MessageList = ({
         stickyRef.current = false
       }
       scrollTopRef.current = el.scrollTop
+      // 离底部足够远才浮出按钮；只在布尔值变化时 setState，避免滚动里频繁重渲染
+      const far = el.scrollHeight - el.scrollTop - el.clientHeight > JUMP_BUTTON_THRESHOLD
+      setScrolledUp((previous) => (previous === far ? previous : far))
+      // 靠近顶部就把更早的消息自动接上，不用再点按钮
+      loadEarlierIfNearTop(el)
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
-  }, [isMobile, scrollToBottom])
+  }, [isMobile, scrollToBottom, loadEarlierIfNearTop])
+
+  // 内容比视口还短时根本不会触发滚动：这里主动补一批，直到能滚起来或没有更早的消息
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el || hiddenCount <= 0 || autoLoadLock.current) {
+      return
+    }
+    if (el.scrollHeight <= el.clientHeight + STICKY_THRESHOLD) {
+      autoLoadLock.current = true
+      showEarlierRef.current()
+      window.setTimeout(() => {
+        autoLoadLock.current = false
+      }, 150)
+    }
+  }, [windowSize, hiddenCount])
 
   // 搜索结果点击后定位到具体消息：目标不在当前窗口时先展开，再滚动并短暂高亮
   const jumpTarget = useJumpTarget((state) => state.target)
+  /** 已经为某条命中切过一次分支：防止切了还是找不到时无限重试 */
+  const jumpRevealRef = useRef<string | null>(null)
   useEffect(() => {
     if (!jumpTarget || jumpTarget.sessionId !== session.id) {
       return
@@ -198,6 +284,23 @@ export const MessageList = ({
     const container = contentRef.current
     if (!container) {
       return
+    }
+    // 搜索索引的是整条会话，命中可能落在**别的版本分支**上：
+    // 当前可见路径里找不到时，先把那条分支切出来，再回来定位。
+    if (!messages.some((message) => message.id === jumpTarget.messageId)) {
+      const exists = session.messages.some((message) => message.id === jumpTarget.messageId)
+      if (!exists || jumpRevealRef.current === jumpTarget.messageId) {
+        // 消息已经不在（被删或版本被清理）或切过也没成，收尾别再挂着
+        jumpRevealRef.current = null
+        clearJump()
+        return
+      }
+      jumpRevealRef.current = jumpTarget.messageId
+      revealMessageVersion(session.id, jumpTarget.messageId)
+      return
+    }
+    if (jumpRevealRef.current && jumpRevealRef.current !== jumpTarget.messageId) {
+      jumpRevealRef.current = null
     }
     // 滚动定位到这一轮的用户提问：提问显示在屏幕上方，上面留一点余量
     const hitIndex = messages.findIndex((message) => message.id === jumpTarget.messageId)
@@ -240,6 +343,9 @@ export const MessageList = ({
           const needed = messages.length - anchorIndex + 5
           setWindowSize((size) => Math.max(size, Math.min(messages.length, needed)))
         }
+      } else {
+        // 消息明明在可见路径上却查不到节点（渲染还没跟上），清掉目标免得一直挂着
+        clearJump()
       }
       return
     }
@@ -304,22 +410,17 @@ export const MessageList = ({
       overlay.classList.remove(styles.jumpOverlayActive)
     }, 5000)
     // 会话是异步加载的：消息还没渲染出来时不要清除请求，等下一次渲染再试
-  }, [jumpTarget, session.id, hiddenCount, messages])
+  }, [jumpTarget, session.id, session.messages, hiddenCount, messages])
 
   const lastIndex = shown.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>
-      <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
+        <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={maskRef} className={styles.jumpMask} aria-hidden />
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
             <div ref={highlightRef} className={styles.jumpOverlay} aria-hidden />
-            {hiddenCount > 0 ? (
-              <button type="button" className={styles.earlier} onClick={showEarlier}>
-                {t('showEarlierMessages', { count: Math.min(EARLIER_STEP, hiddenCount) })}
-              </button>
-            ) : null}
             {shown.map((message, index) =>
               message.role === 'user' ? (
                 <UserMessage
@@ -332,6 +433,12 @@ export const MessageList = ({
                   busy={streaming}
                   versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                   onSelectVersion={selectVersion}
+                  contextHidden={hiddenIds.has(message.id)}
+                  onToggleContextHidden={
+                    contextPrune || hiddenIds.has(message.id)
+                      ? () => toggleContextHidden(session.id, message.id)
+                      : undefined
+                  }
                 />
               ) : (
                 <Fragment key={message.id}>
@@ -343,12 +450,28 @@ export const MessageList = ({
                     busy={streaming}
                     versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                     onSelectVersion={selectVersion}
+                    contextHidden={hiddenIds.has(message.id)}
+                    onToggleContextHidden={
+                      contextPrune || hiddenIds.has(message.id)
+                      ? () => toggleContextHidden(session.id, message.id)
+                      : undefined
+                    }
                   />
                 </Fragment>
               )
             )}
           </div>
         </div>
+        {scrolledUp ? (
+          <button
+            type="button"
+            className={styles.toBottom}
+            aria-label={t('backToBottom')}
+            onClick={jumpToBottom}
+          >
+            <IconChevronDownOutline14 />
+          </button>
+        ) : null}
         {footer}
       </div>
     </ScrollToBottomContext.Provider>

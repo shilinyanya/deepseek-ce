@@ -72,3 +72,10 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+/* 横屏时这行提示占 28px，直接藏掉，把高度让给对话 */
+@media (max-height: 520px) {
+  .caveat {
+    display: none;
+  }
+}

@@ -27,11 +27,20 @@ export type DraftAttachment = {
   file: File
   isImage: boolean
   previewUrl: string | null
+  /**
+   * 暂缓上传：大文档附加时不预上传，发送时再决定。
+   * 服务端对超过 1000 页的文档直接拒绝解析，提前上传只会让用户在附加阶段就失败；
+   * 而这类文档我们本来就走「正文直发」，根本不需要 file_id。
+   */
+  deferred?: boolean
 }
 
 type Draft = { text: string; attachments: DraftAttachment[] }
 
 export const EMPTY_DRAFT: Draft = { text: '', attachments: [] }
+
+/** 超过这个体积的非图片文件不预上传（约 4 万字的文档压缩后通常也有这么大） */
+const DEFER_UPLOAD_BYTES = 200 * 1024
 
 /** 草稿只保存在本次页面的内存中，独立于会话详情缓存；null 是新对话的草稿。 */
 export const useDrafts = create<{ drafts: Map<string | null, Draft> }>(() => ({
@@ -129,10 +138,16 @@ export const addDraftFiles = async (
       file,
       isImage,
       previewUrl: isImage ? URL.createObjectURL(file) : null,
+      deferred: !isImage && file.size >= DEFER_UPLOAD_BYTES,
     })
   )
   updateDraft(sessionId, (draft) => ({ ...draft, attachments: [...draft.attachments, ...added] }))
-  added.forEach((attachment) => upload(attachment, apiKey))
+  added.forEach((attachment) => {
+    // 大文档发送时再处理：会被内联成正文直发，不需要 file_id
+    if (!attachment.deferred) {
+      upload(attachment, apiKey)
+    }
+  })
   return rejected
 }
 
@@ -156,12 +171,14 @@ export const prepareDraftMessage = (draft: Draft, tasks: Record<string, UploadTa
   const files: (FileAttachment & { serverId: string; blob: Blob })[] = []
   for (const attachment of draft.attachments) {
     const task = tasks[attachment.id]
-    if (task?.status !== 'done' || !task.serverId) {
+    const done = task?.status === 'done' && Boolean(task.serverId)
+    // 暂缓上传的文档没有任务也算就绪：发送时会内联，或被补传
+    if (!done && !(attachment.deferred && !task)) {
       return null
     }
     files.push({
       id: attachment.id,
-      serverId: task.serverId,
+      serverId: done ? (task as { serverId: string }).serverId : '',
       name: attachment.file.name,
       size: attachment.file.size,
       isImage: attachment.isImage,

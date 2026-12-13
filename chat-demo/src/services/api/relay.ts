@@ -69,13 +69,22 @@ const toRelayMessages = (system: string, messages: MessageParam[]): RelayMessage
   return result
 }
 
-/** 把用户填的地址规整成 .../v1/chat/completions */
+/** 把用户填的地址规整成可用的 chat 接口地址 */
 export const relayEndpoint = (baseUrl: string): string => {
   const base = baseUrl.trim().replace(/\/+$/, '')
   if (!base) {
     return ''
   }
   if (base.endsWith('/chat/completions')) {
+    return base
+  }
+  // 已经是完整的接口路径（最后一段不是 v1/v2 这类版本号）就原样用。
+  // MiniMax 这类服务不是 /chat/completions（如 /v1/text/chatcompletion_v2），
+  // 以前一律拼 /v1/chat/completions，结果就是 404 page not found。
+  const segments = base.split('/')
+  const last = segments[segments.length - 1] ?? ''
+  const hasPath = segments.length > 3
+  if (hasPath && !/^v\d+$/.test(last)) {
     return base
   }
   if (/\/v\d+$/.test(base)) {
@@ -151,8 +160,9 @@ export async function* streamRelayMessage({
   })
   if (!response.ok || !response.body) {
     const detail = await response.text().catch(() => '')
+    // 把实际请求的地址也带上：404 基本都是路径拼错，不显示地址就没法自查
     throw new Error(
-      `中转站返回 ${response.status}${detail ? `：${detail.slice(0, 200)}` : ''}`
+      `中转站返回 ${response.status}${detail ? `：${detail.slice(0, 200)}` : ''}（请求地址：${endpoint}）`
     )
   }
 

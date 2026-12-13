@@ -601,3 +601,23 @@ export const IconVolumeOffOutline20 = () => (
     />
   </svg>
 )
+
+/** 眼睛带斜杠：从上下文移除 */
+export const IconEyeOffOutline16 = () => (
+  <svg
+    width={16}
+    height={16}
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={1.2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    xmlns="http://www.w3.org/2000/svg"
+  >
+    <path d="M6.2 3.2A6.6 6.6 0 0 1 8 3c3 0 5.5 2.2 6.4 4.5-.3.8-.9 1.7-1.7 2.5" />
+    <path d="M2.5 2.5l11 11" />
+    <path d="M4.2 4.6C2.9 5.6 2 7 1.6 7.5 2.5 9.8 5 12 8 12c1 0 1.9-.2 2.7-.6" />
+    <path d="M6.5 6.6a2 2 0 0 0 2.8 2.8" />
+  </svg>
+)

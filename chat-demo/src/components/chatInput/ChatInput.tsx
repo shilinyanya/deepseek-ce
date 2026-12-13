@@ -141,10 +141,14 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     [cancelVoice]
   )
 
-  // 从消息上点「编辑」后把焦点交给输入框，省得再点一次
+  // 从消息上点「编辑」后把焦点交给输入框，并把光标放到**末尾**
+  // （默认落在开头的话，接着改一句话得先按 End，很别扭）
   useEffect(() => {
-    if (editing) {
-      textareaRef.current?.focus({ preventScroll: true })
+    const textarea = textareaRef.current
+    if (editing && textarea) {
+      textarea.focus({ preventScroll: true })
+      const end = textarea.value.length
+      textarea.setSelectionRange(end, end)
     }
   }, [editing])
 

@@ -96,3 +96,12 @@
     padding-bottom: 28px;
   }
 }
+
+/* 后台消耗那一段的小标题 */
+.groupTitle {
+  padding: 10px 0 2px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}

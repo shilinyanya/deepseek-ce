@@ -389,3 +389,33 @@
     cursor: not-allowed;
   }
 }
+
+/*
+ * 横屏 / 矮屏：输入区原来固定 ~150px，在 364px 高的横向屏里吃掉 40%。
+ * 压扁内边距和按钮，正文区能多出两行。
+ */
+@media (max-height: 520px) {
+  .wrapper {
+    --input-padding-top: 8px;
+  }
+
+  .textarea,
+  .mirror {
+    min-height: calc(var(--line-height) + var(--input-padding-top));
+  }
+
+  .functionRow {
+    margin-top: 2px;
+    padding: 8px 10px;
+  }
+
+  .toggle {
+    height: 30px;
+    padding: 0 10px;
+  }
+
+  .sendButton {
+    width: 30px;
+    height: 30px;
+  }
+}

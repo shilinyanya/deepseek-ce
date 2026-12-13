@@ -26,6 +26,28 @@ declare module 'mdast' {
 const text = (value: string): Text => ({ type: 'text', value })
 
 /**
+ * 解析前先把「模型常见但解析器不认」的粗体写法归一化：
+ * - 全角星号 `＊＊粗体＊＊` → `**粗体**`
+ * - 定界符内侧带空格 `** 粗体 **` / `**　粗体　**` → `**粗体**`
+ *
+ * 代码块和行内代码整段跳过，避免把代码里的星号改掉。
+ * 这一层在**源码**上做，所以跨行、跨行内节点的写法也能救回来，
+ * 比只在文本节点上补要稳。
+ */
+const normalizeBoldSource = (input: string): string =>
+  input
+    .split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g)
+    .map((part, index) =>
+      index % 2 === 1
+        ? part
+        : part
+            .replace(/＊＊/g, '**')
+            .replace(/\*\*[ \t\u3000]+/g, '**')
+            .replace(/[ \t\u3000]+\*\*/g, '**')
+    )
+    .join('')
+
+/**
  * 解析正文，并把渲染器不单独处理的节点提前换掉，渲染时无需再读原文：
  * - 传入 sources 时，[citation:N] 换成角标节点，找不到来源的直接去掉
  * - disableLink 时链接只保留文字
@@ -35,7 +57,7 @@ export function toMdAst(
   input: string,
   { sources, disableLink }: { sources: Source[] | undefined; disableLink: boolean }
 ): Root {
-  const ast = fromMarkdown(input, {
+  const ast = fromMarkdown(normalizeBoldSource(input), {
     extensions: [
       // codeIndented 语法导致有前导空格的列表无法正常渲染
       { ...gfm(), disable: { null: ['codeIndented'] } },
@@ -114,5 +136,24 @@ export function toMdAst(
     }
   }
   simplify(ast)
+  // 兜底：解析完还残留在文本里的 `**` / `＊＊`，说明这对定界符根本配不上
+  //（例如跨了列表项、或者中间有别的块）。与其把一串星号直接怼给用户看，
+  // 不如把分隔符去掉——宁可少一处加粗，也别显示原始标记。
+  stripStrayDelimiters(ast)
   return ast
+}
+
+/** 去掉文本节点里没被解析成粗体的星号定界符 */
+const stripStrayDelimiters = (node: Nodes): void => {
+  if (node.type === 'text') {
+    if (/(?:\*\*|＊＊)/.test(node.value)) {
+      node.value = node.value.replace(/(?:\*\*|＊＊)/g, '')
+    }
+    return
+  }
+  if ('children' in node) {
+    for (const child of (node as Parent).children) {
+      stripStrayDelimiters(child as Nodes)
+    }
+  }
 }

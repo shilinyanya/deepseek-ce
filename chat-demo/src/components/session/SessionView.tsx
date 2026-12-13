@@ -6,6 +6,8 @@ import { ChatInput } from '../chatInput/ChatInput.js'
 import { MessageList } from '../messages/MessageList.js'
 import { AutoReadToggle } from '../speech/AutoReadToggle.js'
 import { MobileHeader } from './MobileHeader.js'
+import { useDoubleTap } from '../base/useDoubleTap.js'
+import { useScrollCommands } from '../messages/scrollContext.js'
 import styles from './SessionView.module.css'
 
 /** 会话页：标题栏（移动端为顶栏）+ 消息列表，输入框吸底 */
@@ -21,12 +23,13 @@ export const SessionView = ({
   const t = useTranslate()
   const isMobile = useIsMobile()
   const title = session.title || t('untitledChat')
+  const onDoubleTap = useDoubleTap(() => useScrollCommands.getState().toTop())
   return (
     <div className={styles.view}>
       {isMobile ? (
         <MobileHeader title={title} />
       ) : (
-        <div className={styles.header}>
+        <div className={styles.header} onPointerUp={onDoubleTap}>
           <div className={clsx(styles.title, siderCollapsed && styles.withCollapsedSider)}>
             {title}
           </div>

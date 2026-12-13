@@ -1,7 +1,7 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
 import { memo, useMemo, useState } from 'react'
-import { IconDataOutline16, IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
+import { IconDataOutline16, IconEyeOffOutline16, IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { continueReply, regenerateReply, useChatStore } from '../../services/chat/store.js'
@@ -52,6 +52,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   busy,
   versions,
   onSelectVersion,
+  contextHidden = false,
+  onToggleContextHidden,
 }: {
   sessionId: string
   message: AssistantMessageType
@@ -60,6 +62,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   busy: boolean
   versions: MessageVersions
   onSelectVersion: SelectMessageVersion
+  /** 这条消息已被剔除出上下文：仍然显示，但模型看不到 */
+  contextHidden?: boolean
+  /** 传入时才显示「从上下文移除 / 恢复」按钮 */
+  onToggleContextHidden?: () => void
 }) {
   const t = useTranslate()
   const [usageOpen, setUsageOpen] = useState(false)
@@ -83,7 +89,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
   return (
-    <div className={styles.message} data-message-id={message.id}>
+    <div className={clsx(styles.message, contextHidden && styles.contextHidden)} data-message-id={message.id}>
       <ReplyArea
         message={message}
         view={view}
@@ -167,6 +173,14 @@ export const AssistantMessage = memo(function AssistantMessage({
           <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
           <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
             {copyText ? <CopyButton text={copyText} /> : null}
+            {onToggleContextHidden ? (
+              <IconButton
+                icon={<IconEyeOffOutline16 />}
+                tooltip={t(contextHidden ? 'contextRestore' : 'contextHide')}
+                tooltipPlacement="bottom"
+                onClick={onToggleContextHidden}
+              />
+            ) : null}
             {message.usage ? (
               <IconButton
                 icon={<IconDataOutline16 />}

@@ -133,6 +133,37 @@ export const appendBranch = (
 }
 
 /** 仅允许切换当前路径上某一节点的兄弟版本，恢复该版本已选中的后续分支。 */
+/**
+ * 把「从根到这条消息」的路径设为当前可见分支。
+ * 搜索结果可能落在别的版本上（不是当前显示的那条），selectVersion 只切一层，
+ * 这里沿 parentId 一路切过去，跳转才能落到具体那一句。
+ */
+export const revealMessage = (original: Session, messageId: string): Session => {
+  const session = normalizeSession(original)
+  const byId = new Map(session.messages.map((message) => [message.id, message]))
+  if (!byId.has(messageId)) {
+    return original
+  }
+  const chain: Message[] = []
+  let current: Message | undefined = byId.get(messageId)
+  while (current && chain.length <= session.messages.length) {
+    chain.push(current)
+    current = current.parentId ? byId.get(current.parentId) : undefined
+  }
+  chain.reverse()
+  const selected = new Map<string, string>()
+  for (let index = 0; index < chain.length - 1; index += 1) {
+    selected.set(chain[index].id, chain[index + 1].id)
+  }
+  return {
+    ...session,
+    rootMessageId: chain[0]?.id ?? session.rootMessageId,
+    messages: session.messages.map((message) =>
+      selected.has(message.id) ? { ...message, selectedChildId: selected.get(message.id) } : message
+    ),
+  }
+}
+
 export const selectVersion = (original: Session, messageId: string): Session => {
   const session = normalizeSession(original)
   const message = session.messages.find((item) => item.id === messageId)

@@ -859,3 +859,10 @@ input.apiKeyInput {
   line-height: 1.7;
   color: var(--dsw-alias-label-secondary);
 }
+
+/* 自定义价目下方的「恢复官方价」 */
+.priceResetRow {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}

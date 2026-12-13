@@ -48,7 +48,7 @@ const Line = ({
 
 /**
  * 单条回答的用量与花费：输入（命中 / 未命中分开算）、输出、以及本轮结束时的上下文占用。
- * 拿不到 usage（例如导入的归档）或模型没有内置价目时，退化成一说明文字。
+ * 长文档分段阅读这类后台请求的消耗单独列一段，计入总额但不影响上下文占用。
  */
 export const UsageSheet = ({
   message,
@@ -59,8 +59,11 @@ export const UsageSheet = ({
 }) => {
   const t = useTranslate()
   const usage = message.usage
+  const background = message.backgroundUsage
   const price = priceFor(message.model)
   const cost = usage ? costOf(usage, price) : null
+  const backgroundCost = background ? costOf(background, price) : null
+  const total = (cost?.total ?? 0) + (backgroundCost?.total ?? 0)
   const contextTokens = usage
     ? usage.input_tokens +
       usage.cache_creation_input_tokens +
@@ -77,37 +80,66 @@ export const UsageSheet = ({
       mainClassName={styles.sheetMain}
       onClose={onClose}
     >
-      {!cost || !price ? (
+      {!price || (!cost && !backgroundCost) ? (
         <div className={styles.empty}>{t('usageNoPrice')}</div>
       ) : (
         <>
           <div className={styles.headline}>
-            <div className={styles.amount}>{formatAmount(cost.total)} 元</div>
+            <div className={styles.amount}>{formatAmount(total)} 元</div>
             <div className={styles.note}>{price.offPeak ? t('usageOffPeak') : t('usagePeak')}</div>
           </div>
-          <div className={styles.card}>
-            <Line
-              label={t('usageInputMiss')}
-              tokens={cost.missTokens}
-              amount={cost.missAmount}
-              priceLabel={t('usagePricePerMillion', { price: String(price.input) })}
-            />
-            {cost.hitTokens > 0 ? (
+          {cost ? (
+            <div className={styles.card}>
               <Line
-                label={t('usageInputHit')}
-                tokens={cost.hitTokens}
-                amount={cost.hitAmount}
-                priceLabel={t('usagePricePerMillion', { price: String(price.cacheRead) })}
+                label={t('usageInputMiss')}
+                tokens={cost.missTokens}
+                amount={cost.missAmount}
+                priceLabel={t('usagePricePerMillion', { price: String(price.input) })}
               />
-            ) : null}
-            <Line
-              label={t('usageOutput')}
-              tokens={cost.outputTokens}
-              amount={cost.outputAmount}
-              priceLabel={t('usagePricePerMillion', { price: String(price.output) })}
-            />
+              {cost.hitTokens > 0 ? (
+                <Line
+                  label={t('usageInputHit')}
+                  tokens={cost.hitTokens}
+                  amount={cost.hitAmount}
+                  priceLabel={t('usagePricePerMillion', { price: String(price.cacheRead) })}
+                />
+              ) : null}
+              <Line
+                label={t('usageOutput')}
+                tokens={cost.outputTokens}
+                amount={cost.outputAmount}
+                priceLabel={t('usagePricePerMillion', { price: String(price.output) })}
+              />
+            </div>
+          ) : null}
+          {backgroundCost ? (
+            <div className={styles.card}>
+              <div className={styles.groupTitle}>{t('usageBackgroundTitle')}</div>
+              <Line
+                label={t('usageInputMiss')}
+                tokens={backgroundCost.missTokens}
+                amount={backgroundCost.missAmount}
+                priceLabel={t('usagePricePerMillion', { price: String(price.input) })}
+              />
+              {backgroundCost.hitTokens > 0 ? (
+                <Line
+                  label={t('usageInputHit')}
+                  tokens={backgroundCost.hitTokens}
+                  amount={backgroundCost.hitAmount}
+                  priceLabel={t('usagePricePerMillion', { price: String(price.cacheRead) })}
+                />
+              ) : null}
+              <Line
+                label={t('usageOutput')}
+                tokens={backgroundCost.outputTokens}
+                amount={backgroundCost.outputAmount}
+                priceLabel={t('usagePricePerMillion', { price: String(price.output) })}
+              />
+            </div>
+          ) : null}
+          <div className={styles.context}>
+            {t('usageContextLine', { percent: String(contextPercent) })}
           </div>
-          <div className={styles.context}>{t('usageContextLine', { percent: String(contextPercent) })}</div>
         </>
       )}
     </Modal>

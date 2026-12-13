@@ -5,6 +5,7 @@ import {
   IconCheckOutline16,
   IconDownloadOutline16,
   IconEditOutline16,
+  IconEllipsisOutline16,
   IconPinOutline16,
   IconPanelLeftOutline16,
   IconRefreshOutline16,
@@ -16,6 +17,7 @@ import { useSettings } from '../../services/settings.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { saveBlob } from '../../utils/download.js'
 import { ContextUsageBar } from '../base/ContextUsageBar.js'
+import { IconButton } from '../base/IconButton.js'
 import { askManualCompress } from '../base/ManualCompressDialog.js'
 import { askSessionFolder } from '../base/FolderDialog.js'
 import { assignSessionFolder, useSessionFolders } from '../../services/chat/sessionFolders.js'
@@ -315,7 +317,15 @@ export const SessionItem = memo(function SessionItem({
           >
             {({ toggle }) => {
               menuToggleRef.current = toggle
-              return null
+              return (
+                <span className={styles.action} onClick={(event) => event.stopPropagation()}>
+                  <IconButton
+                    icon={<IconEllipsisOutline16 />}
+                    aria-label={t('more')}
+                    onClick={toggle}
+                  />
+                </span>
+              )
             }}
           </Menu>
       )}

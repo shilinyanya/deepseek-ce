@@ -42,6 +42,11 @@ export const en = {
   documentAutoInlined:
     'This document is about {chars} characters, over the server per-request parsing limit, so it was sent as plain message text',
   documentChunking: 'Long document: reading it in {count} parts; the answer comes at the end',
+  documentChunkProgress: 'Reading in parts {done}/{total}',
+  documentFullTextMode:
+    'Document is ~{chars} characters; sending the full text this turn without summarizing',
+  documentDigestFallback:
+    'Document is ~{chars} characters, over the single-request limit, so this turn uses a digest; split it into parts for verbatim work',
   usageTitle: 'Usage for this reply',
   usageButton: 'Usage',
   usageNoPrice: 'No built-in price for this model, so no cost is shown',
@@ -50,6 +55,12 @@ export const en = {
   usageInputMiss: 'Input · cache miss',
   usageInputHit: 'Input · cache hit',
   usageOutput: 'Output',
+  usageBackgroundTitle: 'Also: background chunk reading',
+  priceOverrideLabel: 'Custom pricing',
+  priceOverrideDescription: 'Edit a line here after DeepSeek changes prices — no app update needed. Format: model = input / cache-hit / output (peak price, CNY per million tokens); off-peak is half. Leave empty to use the built-in official prices.',
+  priceOverridePlaceholder: 'deepseek-flash = 2 / 0.04 / 8\ndeepseek-v4-pro = 9 / 0.3 / 27',
+  priceOverrideReset: 'Restore official prices',
+  priceOverrideResetDone: 'Built-in official prices restored',
   usagePricePerMillion: '{price} CNY / million tokens',
   usageContextLine: 'Context used so far: {percent}%',
   contextCompressFailed: 'Compression failed',
@@ -79,6 +90,17 @@ export const en = {
   copyFailed: 'Copy failed. Please long-press or select the text to copy.',
   send: 'Send',
   editMessage: 'Edit message',
+  contextHide: 'Remove from context',
+  contextRestore: 'Restore to context',
+  settingsContextPrune: 'Allow removing single messages from context',
+  settingsContextPruneDescription:
+    'Adds a button on every message that hides it from what the model sees. The chat itself is untouched: the message stays visible (dimmed), later turns keep working, and you can restore it anytime.',
+  editModeLabel: 'Edit mode',
+  editModeDescription:
+    'How the Edit button works. Inline is quicker for small fixes; the bottom box lets you adjust attachments too.',
+  editModeInput: 'Bottom input',
+  backToBottom: 'Back to bottom',
+  editModeInline: 'Edit in place',
   editingMessage: 'Edit input',
   searchSkippedWithFiles: 'Search skipped for this message because it has attachments',
   regenerate: 'Regenerate',
@@ -363,7 +385,7 @@ export const en = {
     'Stops using the official model and sends requests to the OpenAI-compatible endpoint below. The deep-thinking and web-search switches stay available: they are passed to that model as parameters, and only take effect if it supports them.',
   settingsRelayBaseUrl: 'Endpoint',
   settingsRelayBaseUrlPlaceholder: 'https://api.example.com',
-  settingsRelayBaseUrlHint: 'Just the domain — /v1/chat/completions is appended automatically',
+  settingsRelayBaseUrlHint: 'Domain or /v1 is enough — /chat/completions is appended. You can also paste a full endpoint URL when the provider uses a different path',
   settingsRelayApiKey: 'Relay API key',
   settingsRelayApiKeyPlaceholder:
     'Leave empty to reuse the official key; with no key at all, requests carry no Authorization header (works with free relays)',

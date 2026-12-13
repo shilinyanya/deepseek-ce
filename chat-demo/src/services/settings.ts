@@ -100,6 +100,8 @@ type Settings = {
   defaultPromptPresetId: string
   siderCollapsed: boolean
   /** 开启后会话菜单里出现「压缩上下文」；多数人用不到，默认关 */
+  /** 允许把单条消息从上下文里剔除（默认关，开关在「更多」里） */
+  contextPrune: boolean
   manualCompress: boolean
   /** 移动端用左上角按钮打开会话栏；默认关，改为左边沿右滑打开 */
   siderButtonMode: boolean
@@ -138,6 +140,7 @@ const KEYS = {
   search: 'chat-demo:search',
   autoReadAloud: 'chat-demo:auto-read-aloud',
   manualCompress: 'chat-demo:manual-compress',
+  contextPrune: 'chat-demo:context-prune',
   siderButtonMode: 'chat-demo:sider-button-mode',
   networkModel: 'chat-demo:network-model',
   networkModelEnabled: 'chat-demo:network-model-enabled',
@@ -348,6 +351,7 @@ export const useSettings = create<Settings>(() => {
     defaultPromptPresetId: initialDefaultPresetId(promptPresets),
     siderCollapsed: read(KEYS.siderCollapsed) === 'true',
     manualCompress: read(KEYS.manualCompress) === 'true',
+    contextPrune: read(KEYS.contextPrune) === 'true',
     siderButtonMode: read(KEYS.siderButtonMode) === 'true',
     networkModel: read(KEYS.networkModel) ?? 'deepseek-flash',
     networkModelEnabled: read(KEYS.networkModelEnabled) === 'true',
@@ -410,6 +414,12 @@ export const setAutoReadAloud = (autoReadAloud: boolean) => {
 }
 
 /** 手动压缩上下文：开启后会话菜单里出现「压缩上下文」 */
+/** 单条消息剔除出上下文：开启后消息操作里出现「从上下文移除」 */
+export const setContextPrune = (contextPrune: boolean) => {
+  write(KEYS.contextPrune, String(contextPrune))
+  useSettings.setState({ contextPrune })
+}
+
 export const setManualCompress = (manualCompress: boolean) => {
   write(KEYS.manualCompress, String(manualCompress))
   useSettings.setState({ manualCompress })

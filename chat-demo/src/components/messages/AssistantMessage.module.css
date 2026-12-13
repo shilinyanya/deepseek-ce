@@ -137,3 +137,8 @@
     --search-row-site-logo-color: var(--dsw-alias-interactive-bg-hover);
   }
 }
+
+/* 已从上下文移除：仍然显示，但淡化提示模型看不到 */
+.contextHidden {
+  opacity: 0.55;
+}

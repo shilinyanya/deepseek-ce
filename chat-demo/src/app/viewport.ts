@@ -68,10 +68,11 @@ export const useMobileViewport = (enabled: boolean) => {
         reset()
         return
       }
-      frame.style.setProperty(
-        '--app-viewport-height',
-        `${viewport?.height ?? window.innerHeight}px`
-      )
+      // 键盘弹出时 visualViewport 会变小；但有些机型（尤其平板）在收键盘、
+      // 分屏或转屏后会给出比布局视口还大的读数，直接用会把整页撑高、
+      // 输入框悬在屏幕中间。这里钳制在布局视口以内。
+      const height = Math.min(viewport?.height ?? window.innerHeight, window.innerHeight)
+      frame.style.setProperty('--app-viewport-height', `${height}px`)
       frame.style.setProperty('--app-viewport-top', `${viewport?.offsetTop ?? 0}px`)
     }
     const scheduleFrame = () => {
@@ -93,6 +94,18 @@ export const useMobileViewport = (enabled: boolean) => {
     viewport?.addEventListener('resize', schedule)
     viewport?.addEventListener('scroll', schedule)
     window.addEventListener('resize', schedule)
+    // 从后台回到前台、转屏之后也要重新量一次：
+    // 平板分屏/DeX 下这些场景不一定触发 resize，留着旧值就会布局错位。
+    const resync = () => {
+      if (!document.activeElement?.matches(inputSelector)) {
+        reset()
+        return
+      }
+      schedule()
+    }
+    document.addEventListener('visibilitychange', resync)
+    window.addEventListener('pageshow', resync)
+    window.addEventListener('orientationchange', resync)
     document.addEventListener('focusin', onFocusIn)
     // 等点击和焦点切换完成，避免按钮移动、或切换输入框时短暂恢复全高。
     document.addEventListener('focusout', scheduleFrame)
@@ -101,6 +114,9 @@ export const useMobileViewport = (enabled: boolean) => {
       viewport?.removeEventListener('resize', schedule)
       viewport?.removeEventListener('scroll', schedule)
       window.removeEventListener('resize', schedule)
+      document.removeEventListener('visibilitychange', resync)
+      window.removeEventListener('pageshow', resync)
+      window.removeEventListener('orientationchange', resync)
       document.removeEventListener('focusin', onFocusIn)
       document.removeEventListener('focusout', scheduleFrame)
       reset()

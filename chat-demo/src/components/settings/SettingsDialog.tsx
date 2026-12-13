@@ -38,6 +38,7 @@ import {
   setTtsVoice,
   useSettings,
   setManualCompress,
+  setContextPrune,
   setNetworkModel,
   setNetworkModelEnabled,
   setTitleMode,
@@ -54,6 +55,8 @@ import type { ChatModel, ModelInfo } from '../../services/api/types.js'
 import { listModels } from '../../services/api/client.js'
 import { IconButton } from '../base/IconButton.js'
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
+import { useEditMode } from '../../services/chat/messageEdit.js'
+import { usePriceOverride } from '../../services/chat/pricing.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
@@ -920,8 +923,13 @@ const MoreSettings = ({ hideTitle = false }: { hideTitle?: boolean }) => {
   const organizer = useSettings((state) => state.sessionOrganizer)
   const t = useTranslate()
   const manualCompress = useSettings((state) => state.manualCompress)
+  const contextPrune = useSettings((state) => state.contextPrune)
   const siderButtonMode = useSettings((state) => state.siderButtonMode)
   const titleMode = useSettings((state) => state.titleMode)
+  const editMode = useEditMode((state) => state.mode)
+  const setEditMode = useEditMode((state) => state.setMode)
+  const priceOverrideText = usePriceOverride((state) => state.text)
+  const setPriceOverride = usePriceOverride((state) => state.setText)
   const titleClassicExcludedModels = useSettings((state) => state.titleClassicExcludedModels)
   return (
     <>
@@ -956,6 +964,29 @@ const MoreSettings = ({ hideTitle = false }: { hideTitle?: boolean }) => {
           </div>
         }
       />
+      <SettingCell
+        label={t('editModeLabel')}
+        description={t('editModeDescription')}
+        status={null}
+        action={
+          <div className={styles.titleModeRow}>
+            <button
+              type="button"
+              className={clsx(styles.titleModeButton, editMode === 'input' && styles.titleModeActive)}
+              onClick={() => setEditMode('input')}
+            >
+              {t('editModeInput')}
+            </button>
+            <button
+              type="button"
+              className={clsx(styles.titleModeButton, editMode === 'inline' && styles.titleModeActive)}
+              onClick={() => setEditMode('inline')}
+            >
+              {t('editModeInline')}
+            </button>
+          </div>
+        }
+      />
       <div className={styles.cell}>
         <div className={styles.label}>{t('settingsTitleClassicExcluded')}</div>
         <div className={styles.description}>{t('settingsTitleClassicExcludedDescription')}</div>
@@ -968,6 +999,44 @@ const MoreSettings = ({ hideTitle = false }: { hideTitle?: boolean }) => {
           onChange={(event) => setTitleClassicExcludedModels(event.target.value)}
         />
       </div>
+      <div className={styles.cell}>
+        <div className={styles.label}>{t('priceOverrideLabel')}</div>
+        <div className={styles.description}>{t('priceOverrideDescription')}</div>
+        <textarea
+          className={styles.systemPrompt}
+          value={priceOverrideText}
+          placeholder={t('priceOverridePlaceholder')}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(event) => setPriceOverride(event.target.value)}
+        />
+        {priceOverrideText.trim() ? (
+          <div className={styles.priceResetRow}>
+            <button
+              type="button"
+              className={styles.locationReset}
+              onClick={() => {
+                setPriceOverride('')
+                showToast({ key: 'priceOverrideResetDone' })
+              }}
+            >
+              {t('priceOverrideReset')}
+            </button>
+          </div>
+        ) : null}
+      </div>
+      <SettingCell
+        label={t('settingsContextPrune')}
+        description={t('settingsContextPruneDescription')}
+        status={null}
+        action={
+          <Switch
+            checked={contextPrune}
+            ariaLabel={t('settingsContextPrune')}
+            onChange={(checked) => setContextPrune(checked)}
+          />
+        }
+      />
       <SettingCell
         label={t('settingsManualCompress')}
         description={t('settingsManualCompressDescription')}
@@ -1011,7 +1080,6 @@ const MoreSettings = ({ hideTitle = false }: { hideTitle?: boolean }) => {
           />
         }
       />
-      <RelaySettings />
     </>
   )
 }
